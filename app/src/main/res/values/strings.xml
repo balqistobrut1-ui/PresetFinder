@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PresetDrop</string>
+    <string name="tab_scan">Scan TikTok</string>
+    <string name="tab_downloader">Downloader</string>
+    <string name="tab_collection">Koleksi</string>
+    <string name="cd_studio_banner">Ilustrasi studio editor motion graphics</string>
+    <string name="cd_tiktok_thumbnail">Thumbnail video TikTok</string>
+    <string name="cd_paste_link">Tempel tautan dari clipboard</string>
+    <string name="cd_clear_input">Hapus teks input</string>
+    <string name="cd_favorite">Tandai preset favorit</string>
+    <string name="cd_delete_preset">Hapus preset dari koleksi</string>
+</resources>
