@@ -172,8 +172,13 @@ class PresetViewModel(application: Application) : AndroidViewModel(application) 
 
   fun scanTikTokLink() {
     val input = _tikTokInput.value.trim()
+    val commentText = _commentFallbackInput.value.trim()
+    if (input.isBlank() && commentText.isNotBlank()) {
+      scanCommentTextOnly(commentText)
+      return
+    }
     if (input.isBlank()) {
-      _scanState.value = ScanUiState.Error("Tempel tautan video TikTok terlebih dahulu.")
+      _scanState.value = ScanUiState.Error("Tempel tautan video TikTok atau teks komentar terlebih dahulu.")
       return
     }
     viewModelScope.launch {
@@ -181,7 +186,7 @@ class PresetViewModel(application: Application) : AndroidViewModel(application) 
       val result =
         tikTokScanner.scanTikTokLink(
           rawInput = input,
-          pastedCommentText = _commentFallbackInput.value,
+          pastedCommentText = commentText,
           onStepChanged = { step -> _scanState.value = ScanUiState.Scanning(step) },
         )
       result
@@ -191,6 +196,19 @@ class PresetViewModel(application: Application) : AndroidViewModel(application) 
             ScanUiState.Error(err.message ?: "Gagal memindai tautan TikTok. Periksa koneksi.")
         }
     }
+  }
+
+  fun scanCommentTextOnly(overrideText: String? = null) {
+    val text = (overrideText ?: _commentFallbackInput.value).trim()
+    if (overrideText != null) {
+      _commentFallbackInput.value = overrideText
+    }
+    if (text.isBlank()) {
+      _scanState.value = ScanUiState.Error("Tempel teks komentar TikTok terlebih dahulu.")
+      return
+    }
+    val result = tikTokScanner.scanRawCommentText(text)
+    _scanState.value = ScanUiState.Success(result)
   }
 
   fun sendLinkToDownloader(link: DetectedPresetLink, scanResult: TikTokScanResult?) {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,14 +27,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Comment
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -75,12 +77,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.CommentScanStatus
 import com.example.data.model.DetectedPresetLink
 import com.example.data.model.TikTokScanResult
 import com.example.ui.ScanUiState
 import com.example.ui.components.LinkTypeBadge
 import com.example.ui.components.PresetIntentHelper
 import com.example.ui.theme.ElectricMint
+import com.example.ui.theme.ElectricMintContainer
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.NeonCoral
@@ -104,6 +108,7 @@ fun ScanScreen(
   onCommentFallbackChanged: (String) -> Unit,
   onClearInput: () -> Unit,
   onScanClick: () -> Unit,
+  onScanCommentOnly: (String?) -> Unit,
   onSendToDownloader: (DetectedPresetLink, TikTokScanResult) -> Unit,
   onOpenDownloaderFallback: (TikTokScanResult?) -> Unit,
   onNotify: (String) -> Unit,
@@ -142,11 +147,18 @@ fun ScanScreen(
                 contentDescription = null,
                 tint = ElectricMint,
               )
-              Text(
-                text = "Tempel Link Video TikTok",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
+              Column {
+                Text(
+                  text = "Tempel Link Video TikTok",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "Memindai caption, komentar, dan bio kreator",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = SlateMuted,
+                )
+              }
             }
 
             OutlinedTextField(
@@ -260,13 +272,13 @@ fun ScanScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Icon(
-                  imageVector = Icons.Rounded.Comment,
+                  imageVector = Icons.AutoMirrored.Rounded.Comment,
                   contentDescription = null,
                   tint = NeonCoral,
                   modifier = Modifier.size(18.dp),
                 )
                 Text(
-                  text = "Link ada di komentar? Tempel teks komentar",
+                  text = "Scan Teks Komentar (jika komentar dibatasi TikTok)",
                   style = MaterialTheme.typography.bodySmall,
                   color = SlateMuted,
                 )
@@ -284,28 +296,75 @@ fun ScanScreen(
               enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
               exit = shrinkVertically() + fadeOut(),
             ) {
-              OutlinedTextField(
-                value = commentFallbackInput,
-                onValueChange = onCommentFallbackChanged,
-                modifier = Modifier.fillMaxWidth().testTag("comment_fallback_input"),
-                label = { Text("Teks komentar kreator (opsional)") },
-                placeholder = {
-                  Text(
-                    "Salin komentar pin dari TikTok lalu tempel di sini...",
-                    style = MaterialTheme.typography.bodySmall,
-                  )
-                },
-                minLines = 2,
-                maxLines = 4,
-                shape = MaterialTheme.shapes.medium,
-                colors =
-                  OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = NeonCoral,
-                    unfocusedBorderColor = StudioOutline,
-                    focusedContainerColor = StudioSurfaceElevated,
-                    unfocusedContainerColor = StudioSurfaceElevated,
-                  ),
-              )
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                  value = commentFallbackInput,
+                  onValueChange = onCommentFallbackChanged,
+                  modifier = Modifier.fillMaxWidth().testTag("comment_fallback_input"),
+                  label = { Text("Teks komentar / balasan kreator") },
+                  placeholder = {
+                    Text(
+                      "Salin komentar yang di-pin dari TikTok lalu tempel di sini...",
+                      style = MaterialTheme.typography.bodySmall,
+                    )
+                  },
+                  minLines = 2,
+                  maxLines = 4,
+                  shape = MaterialTheme.shapes.medium,
+                  colors =
+                    OutlinedTextFieldDefaults.colors(
+                      focusedBorderColor = NeonCoral,
+                      unfocusedBorderColor = StudioOutline,
+                      focusedContainerColor = StudioSurfaceElevated,
+                      unfocusedContainerColor = StudioSurfaceElevated,
+                    ),
+                )
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      val clip = PresetIntentHelper.readClipboardText(context)
+                      if (clip != null) {
+                        keyboard?.hide()
+                        onScanCommentOnly(clip)
+                      } else {
+                        onNotify("Clipboard kosong")
+                      }
+                    },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("paste_scan_comment_button"),
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, NeonCoral.copy(alpha = 0.5f)),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.ContentPaste,
+                      contentDescription = null,
+                      tint = NeonCoral,
+                      modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tempel & Ekstrak", color = OnNeonCoral, maxLines = 1)
+                  }
+
+                  Button(
+                    onClick = {
+                      keyboard?.hide()
+                      onScanCommentOnly(null)
+                    },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("extract_comment_button"),
+                    shape = MaterialTheme.shapes.medium,
+                    colors =
+                      ButtonDefaults.buttonColors(
+                        containerColor = NeonCoral,
+                        contentColor = OnNeonCoral,
+                      ),
+                  ) {
+                    Text("Ekstrak Link", maxLines = 1)
+                  }
+                }
+              }
             }
           }
         }
@@ -331,7 +390,7 @@ fun ScanScreen(
               )
               Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                  text = "Memindai Video TikTok",
+                  text = "Memindai Video & Komentar TikTok",
                   style = MaterialTheme.typography.titleSmall,
                   color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -382,6 +441,13 @@ fun ScanScreen(
         if (result.detectedLinks.isEmpty()) {
           item {
             NoPresetInCaptionCard(
+              result = result,
+              onOpenTikTokVideo = {
+                val target = result.resolvedUrl.ifBlank { result.originalUrl }
+                if (target.isBlank() || !PresetIntentHelper.openPresetUrl(context, target)) {
+                  onNotify("Tautan video TikTok tidak tersedia")
+                }
+              },
               onOpenCommentBox = { showCommentFallback = true },
               onGoToDownloader = { onOpenDownloaderFallback(result) },
             )
@@ -459,7 +525,7 @@ private fun ScanHeroBanner() {
           color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-          text = "Deteksi otomatis link XML & alight.link dari video TikTok.",
+          text = "Deteksi otomatis dari caption, komentar, dan bio kreator TikTok.",
           style = MaterialTheme.typography.bodySmall,
           color = SlateMuted,
         )
@@ -475,65 +541,130 @@ private fun TikTokResultHeaderCard(result: TikTokScanResult) {
     shape = MaterialTheme.shapes.large,
     border = BorderStroke(1.dp, StudioOutline),
   ) {
-    Row(
+    Column(
       modifier = Modifier.fillMaxWidth().padding(14.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-      verticalAlignment = Alignment.CenterVertically,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      if (!result.thumbnailUrl.isNullOrBlank()) {
-        AsyncImage(
-          model = result.thumbnailUrl,
-          contentDescription = stringResource(R.string.cd_tiktok_thumbnail),
-          contentScale = ContentScale.Crop,
-          modifier =
-            Modifier.size(width = 72.dp, height = 96.dp)
-              .clip(MaterialTheme.shapes.medium)
-              .background(StudioSurfaceHighest),
-        )
-      } else {
-        Box(
-          modifier =
-            Modifier.size(width = 72.dp, height = 96.dp)
-              .clip(MaterialTheme.shapes.medium)
-              .background(StudioSurfaceHighest),
-          contentAlignment = Alignment.Center,
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (!result.thumbnailUrl.isNullOrBlank()) {
+          AsyncImage(
+            model = result.thumbnailUrl,
+            contentDescription = stringResource(R.string.cd_tiktok_thumbnail),
+            contentScale = ContentScale.Crop,
+            modifier =
+              Modifier.size(width = 72.dp, height = 96.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(StudioSurfaceHighest),
+          )
+        } else {
+          Box(
+            modifier =
+              Modifier.size(width = 72.dp, height = 96.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(StudioSurfaceHighest),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = null,
+              tint = ElectricMint,
+            )
+          }
+        }
+
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = null,
-            tint = ElectricMint,
+          Text(
+            text = result.creatorHandle,
+            style = MaterialTheme.typography.labelLarge,
+            color = ElectricMint,
+          )
+          Text(
+            text = result.title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text =
+              if (result.detectedLinks.isNotEmpty()) {
+                "${result.detectedLinks.size} tautan preset terdeteksi"
+              } else {
+                "Belum ada link preset terdeteksi"
+              },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (result.detectedLinks.isNotEmpty()) ElectricMint else WarningAmber,
           )
         }
       }
 
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(
-          text = result.creatorHandle,
-          style = MaterialTheme.typography.labelLarge,
-          color = ElectricMint,
-        )
-        Text(
-          text = result.title,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 3,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text =
-            if (result.detectedLinks.isNotEmpty()) {
-              "${result.detectedLinks.size} tautan preset terdeteksi"
-            } else {
-              "Caption berhasil dibaca • belum ada link preset"
-            },
-          style = MaterialTheme.typography.labelSmall,
-          color = if (result.detectedLinks.isNotEmpty()) ElectricMint else WarningAmber,
-        )
+        ScanStatusPill(text = "Caption: Dicek", highlighted = true)
+        when (result.commentScanStatus) {
+          CommentScanStatus.FOUND_LINKS ->
+            ScanStatusPill(
+              text = "Komentar: Ditemukan (${result.scannedCommentsCount})",
+              highlighted = true,
+            )
+          CommentScanStatus.SCANNED_NO_LINKS ->
+            ScanStatusPill(
+              text = "Komentar: ${result.scannedCommentsCount} dicek",
+              highlighted = false,
+            )
+          CommentScanStatus.BLOCKED_BY_TIKTOK ->
+            ScanStatusPill(
+              text = "Komentar: Dibatasi TikTok",
+              isWarning = true,
+            )
+          CommentScanStatus.NOT_ATTEMPTED -> Unit
+        }
+        if (result.bioScanned) {
+          ScanStatusPill(text = "Bio Kreator: Dicek", highlighted = false)
+        }
       }
     }
+  }
+}
+
+@Composable
+private fun ScanStatusPill(
+  text: String,
+  highlighted: Boolean = false,
+  isWarning: Boolean = false,
+) {
+  val bg =
+    when {
+      isWarning -> NeonCoralContainer
+      highlighted -> ElectricMintContainer
+      else -> StudioSurfaceElevated
+    }
+  val fg =
+    when {
+      isWarning -> WarningAmber
+      highlighted -> ElectricMint
+      else -> SlateMuted
+    }
+  Surface(
+    color = bg,
+    shape = RoundedCornerShape(8.dp),
+    border = BorderStroke(1.dp, fg.copy(alpha = 0.3f)),
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelSmall,
+      color = fg,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    )
   }
 }
 
@@ -561,7 +692,7 @@ private fun DetectedPresetLinkCard(
         Text(
           text = link.sourceNote,
           style = MaterialTheme.typography.labelSmall,
-          color = SlateMuted,
+          color = ElectricMint,
         )
       }
 
@@ -617,9 +748,13 @@ private fun DetectedPresetLinkCard(
 
 @Composable
 private fun NoPresetInCaptionCard(
+  result: TikTokScanResult,
+  onOpenTikTokVideo: () -> Unit,
   onOpenCommentBox: () -> Unit,
   onGoToDownloader: () -> Unit,
 ) {
+  val blockedByTikTok = result.commentScanStatus == CommentScanStatus.BLOCKED_BY_TIKTOK
+
   Card(
     colors = CardDefaults.cardColors(containerColor = StudioSurfaceElevated),
     shape = MaterialTheme.shapes.large,
@@ -630,16 +765,44 @@ private fun NoPresetInCaptionCard(
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Text(
-        text = "Link preset tidak ditemukan di caption",
+        text =
+          if (blockedByTikTok) {
+            "Komentar video dibatasi TikTok saat dipindai otomatis"
+          } else {
+            "Link preset tidak ditemukan di caption, komentar, & bio"
+          },
         style = MaterialTheme.typography.titleSmall,
         color = WarningAmber,
       )
       Text(
         text =
-          "Banyak kreator TikTok menaruh link Drive/XML/alight.link di komentar yang di-pin atau bio. Salin link/komentarnya lalu tempel di tab Downloader.",
+          if (blockedByTikTok) {
+            "TikTok menyembunyikan daftar komentar dari akses otomatis. Buka videonya untuk menyalin komentar yang di-pin lalu tempel di kolom komentar atau tab Downloader."
+          } else {
+            "Kreator mungkin menulis link terpotong atau belum membagikan preset. Kamu bisa membuka videonya untuk mengecek komentar balasan atau menempel teks komentar di atas."
+          },
         style = MaterialTheme.typography.bodySmall,
         color = SlateMuted,
       )
+
+      if (result.resolvedUrl.isNotBlank() || result.originalUrl.isNotBlank()) {
+        OutlinedButton(
+          onClick = onOpenTikTokVideo,
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+          shape = MaterialTheme.shapes.medium,
+          border = BorderStroke(1.dp, NeonCoral.copy(alpha = 0.5f)),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = NeonCoral,
+            modifier = Modifier.size(17.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text("Buka Video TikTok (Cek Komentar)", color = OnNeonCoral)
+        }
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -686,13 +849,13 @@ private fun ScanQuickTipsCard() {
       )
       Text(
         text =
-          "1. Di TikTok, ketuk Bagikan → Lainnya → PresetDrop (atau salin link video lalu tempel di atas).",
+          "1. Di TikTok, ketuk Bagikan → Lainnya → PresetDrop (atau salin link video lalu tempel di atas). Aplikasi otomatis memeriksa caption, komentar, dan bio kreator.",
         style = MaterialTheme.typography.bodySmall,
         color = SlateMuted,
       )
       Text(
         text =
-          "2. Jika link ada di kolom komentar, salin link presetnya lalu tempel di tab Downloader di bawah untuk mengunduh XML & menyimpan lokal.",
+          "2. Jika TikTok membatasi komentar publik, salin komentar yang di-pin lalu gunakan panel Scan Teks Komentar atau tempel langsung di tab Downloader.",
         style = MaterialTheme.typography.bodySmall,
         color = SlateMuted,
       )

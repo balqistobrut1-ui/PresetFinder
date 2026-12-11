@@ -1,23 +1,58 @@
 package com.example.data.network
 
+import com.example.data.model.CommentScanStatus
+import com.example.data.model.DetectedPresetLink
 import com.example.data.model.TikTokScanResult
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 
-class TikTokScannerService(
+class TikTokScannerService {
+
+  private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
+
   private val client: OkHttpClient =
     OkHttpClient.Builder()
+      .cookieJar(
+        object : CookieJar {
+          override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            val host = url.host
+            val current = cookieStore.getOrPut(host) { mutableListOf() }
+            synchronized(current) {
+              cookies.forEach { incoming ->
+                current.removeAll { it.name == incoming.name }
+                current.add(incoming)
+              }
+            }
+          }
+
+          override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val now = System.currentTimeMillis()
+            return cookieStore.entries
+              .filter { (host, _) -> url.host == host || url.host.endsWith(".$host") }
+              .flatMap { (_, list) ->
+                synchronized(list) {
+                  list.removeAll { it.expiresAt < now }
+                  list.toList()
+                }
+              }
+          }
+        }
+      )
       .followRedirects(true)
       .followSslRedirects(true)
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(20, TimeUnit.SECONDS)
       .build()
-) {
 
   suspend fun scanTikTokLink(
     rawInput: String,
@@ -32,8 +67,9 @@ class TikTokScannerService(
               "Tautan TikTok tidak valid. Tempel link video TikTok (contoh: https://vt.tiktok.com/...)."
             )
 
-        onStepChanged("Melacak tautan TikTok...")
+        onStepChanged("Melacak tautan pendek TikTok...")
         val resolvedUrl = resolveRedirectUrl(extractedUrl)
+        val videoId = extractVideoId(resolvedUrl)
 
         onStepChanged("Mengambil info video & caption...")
         val oEmbedData = fetchOEmbed(resolvedUrl) ?: fetchOEmbed(extractedUrl)
@@ -50,20 +86,77 @@ class TikTokScannerService(
             ?: "@kreator"
 
         val combinedCaption =
-          listOfNotNull(
-              oEmbedData?.title,
-              pageMetadata.description,
-            )
+          listOfNotNull(oEmbedData?.title, pageMetadata.description)
             .distinct()
             .joinToString("\n")
             .trim()
 
-        onStepChanged("Memindai tautan preset Alight Motion...")
         val captionLinks =
           PresetLinkParser.extractPresetLinks(combinedCaption, sourceNote = "Caption TikTok")
-        val commentLinks =
-          PresetLinkParser.extractPresetLinks(pastedCommentText, sourceNote = "Teks Komentar")
-        val allLinks = (captionLinks + commentLinks).distinctBy { it.url }
+
+        onStepChanged("Memeriksa kolom komentar TikTok...")
+        val commentResult =
+          if (videoId != null) {
+            fetchTikTokComments(videoId, resolvedUrl)
+          } else {
+            CommentFetchResult(
+              comments = emptyList(),
+              status = CommentScanStatus.NOT_ATTEMPTED,
+            )
+          }
+
+        val embeddedCommentLinks =
+          pageMetadata.embeddedCommentTexts.flatMap { commentText ->
+            PresetLinkParser.extractPresetLinks(
+              commentText,
+              sourceNote = "Komentar TikTok",
+            )
+          }
+
+        val apiCommentLinks =
+          commentResult.comments.flatMap { comment ->
+            val label =
+              if (comment.isPinnedOrAuthor) "Komentar Pin/Kreator" else "Komentar TikTok"
+            PresetLinkParser.extractPresetLinks(comment.text, sourceNote = label)
+          }
+
+        val allAutoCommentLinks = (apiCommentLinks + embeddedCommentLinks).distinctBy { it.url }
+
+        val manualCommentLinks =
+          PresetLinkParser.extractPresetLinks(
+            pastedCommentText,
+            sourceNote = "Teks Komentar Manual",
+          )
+
+        var bioScanned = false
+        val bioLinks = mutableListOf<DetectedPresetLink>()
+        if (captionLinks.isEmpty() && allAutoCommentLinks.isEmpty() && creatorHandle.startsWith("@")) {
+          onStepChanged("Memeriksa bio kreator $creatorHandle...")
+          val bioText = fetchCreatorBioText(creatorHandle)
+          bioScanned = bioText != null
+          if (!bioText.isNullOrBlank()) {
+            bioLinks.addAll(
+              PresetLinkParser.extractPresetLinks(bioText, sourceNote = "Bio Kreator")
+            )
+          }
+        }
+
+        val finalCommentStatus =
+          when {
+            allAutoCommentLinks.isNotEmpty() -> CommentScanStatus.FOUND_LINKS
+            commentResult.status == CommentScanStatus.SCANNED_NO_LINKS ->
+              CommentScanStatus.SCANNED_NO_LINKS
+            pageMetadata.embeddedCommentTexts.isNotEmpty() ->
+              CommentScanStatus.SCANNED_NO_LINKS
+            else -> commentResult.status
+          }
+
+        val totalCommentsChecked =
+          maxOf(commentResult.comments.size, pageMetadata.embeddedCommentTexts.size)
+
+        val allLinks =
+          (allAutoCommentLinks + captionLinks + bioLinks + manualCommentLinks)
+            .distinctBy { it.url }
 
         TikTokScanResult(
           originalUrl = extractedUrl,
@@ -73,9 +166,31 @@ class TikTokScannerService(
           thumbnailUrl = oEmbedData?.thumbnailUrl ?: pageMetadata.thumbnailUrl,
           captionText = combinedCaption,
           detectedLinks = allLinks,
+          scannedCommentsCount = totalCommentsChecked,
+          commentScanStatus = finalCommentStatus,
+          bioScanned = bioScanned,
         )
       }
     }
+
+  fun scanRawCommentText(commentText: String): TikTokScanResult {
+    val clean = commentText.trim()
+    val links =
+      PresetLinkParser.extractPresetLinks(clean, sourceNote = "Teks Komentar")
+    return TikTokScanResult(
+      originalUrl = "",
+      resolvedUrl = "",
+      title = clean.lines().firstOrNull()?.take(80) ?: "Teks Komentar TikTok",
+      creatorHandle = "Dari Teks Komentar",
+      thumbnailUrl = null,
+      captionText = clean,
+      detectedLinks = links,
+      scannedCommentsCount = 1,
+      commentScanStatus =
+        if (links.isNotEmpty()) CommentScanStatus.FOUND_LINKS else CommentScanStatus.SCANNED_NO_LINKS,
+      bioScanned = false,
+    )
+  }
 
   private fun resolveRedirectUrl(url: String): String {
     val request =
@@ -142,7 +257,7 @@ class TikTokScannerService(
         .url(targetUrl)
         .header(
           "User-Agent",
-          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         )
         .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7")
         .get()
@@ -157,6 +272,7 @@ class TikTokScannerService(
           val ogTitle = extractMetaContent(html, "og:title")
           val ogImage = extractMetaContent(html, "og:image")
           val rehydrationDesc = extractJsonDesc(html)
+          val embeddedComments = extractEmbeddedCommentsFromHtml(html)
 
           val bestDesc =
             listOfNotNull(rehydrationDesc, ogDesc, metaDesc)
@@ -168,10 +284,127 @@ class TikTokScannerService(
             title = ogTitle,
             description = bestDesc.ifBlank { null },
             thumbnailUrl = ogImage,
+            embeddedCommentTexts = embeddedComments,
           )
         }
       }
       .getOrDefault(PageMetadata())
+  }
+
+  private fun fetchTikTokComments(videoId: String, refererUrl: String): CommentFetchResult {
+    val apiUrl =
+      "https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=$videoId&count=30&cursor=0&app_language=id-ID"
+    val request =
+      Request.Builder()
+        .url(apiUrl)
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Referer", refererUrl)
+        .header(
+          "User-Agent",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .get()
+        .build()
+
+    return runCatching {
+        client.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) {
+            return@use CommentFetchResult(emptyList(), CommentScanStatus.BLOCKED_BY_TIKTOK)
+          }
+          val body = response.body?.string().orEmpty()
+          if (body.isBlank() || !body.trimStart().startsWith("{")) {
+            return@use CommentFetchResult(emptyList(), CommentScanStatus.BLOCKED_BY_TIKTOK)
+          }
+          val json = JSONObject(body)
+          val statusCode = json.optInt("status_code", -1)
+          val commentsArray = json.optJSONArray("comments")
+          if (commentsArray == null) {
+            val status =
+              if (statusCode == 0) CommentScanStatus.SCANNED_NO_LINKS
+              else CommentScanStatus.BLOCKED_BY_TIKTOK
+            return@use CommentFetchResult(emptyList(), status)
+          }
+
+          val extracted = parseCommentsArray(commentsArray)
+          CommentFetchResult(
+            comments = extracted,
+            status = CommentScanStatus.SCANNED_NO_LINKS,
+          )
+        }
+      }
+      .getOrElse {
+        CommentFetchResult(emptyList(), CommentScanStatus.BLOCKED_BY_TIKTOK)
+      }
+  }
+
+  private fun parseCommentsArray(array: JSONArray): List<ParsedComment> {
+    val list = mutableListOf<ParsedComment>()
+    for (i in 0 until array.length()) {
+      val obj = array.optJSONObject(i) ?: continue
+      val text = obj.optString("text", "").trim()
+      val isPinned =
+        obj.optBoolean("is_author_digged", false) ||
+          obj.optInt("stick_position", 0) > 0 ||
+          obj.optInt("label_type", 0) == 1
+      if (text.isNotBlank()) {
+        list.add(ParsedComment(text = text, isPinnedOrAuthor = isPinned))
+      }
+      val replies = obj.optJSONArray("reply_comment")
+      if (replies != null) {
+        for (j in 0 until replies.length()) {
+          val replyObj = replies.optJSONObject(j) ?: continue
+          val replyText = replyObj.optString("text", "").trim()
+          if (replyText.isNotBlank()) {
+            list.add(ParsedComment(text = replyText, isPinnedOrAuthor = isPinned))
+          }
+        }
+      }
+    }
+    return list.sortedByDescending { it.isPinnedOrAuthor }
+  }
+
+  private fun fetchCreatorBioText(creatorHandle: String): String? {
+    val handle = if (creatorHandle.startsWith("@")) creatorHandle else "@$creatorHandle"
+    val profileUrl = "https://www.tiktok.com/$handle"
+    val request =
+      Request.Builder()
+        .url(profileUrl)
+        .header(
+          "User-Agent",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .get()
+        .build()
+
+    return runCatching {
+        client.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use null
+          val html = response.body?.string().orEmpty()
+          val sigMatch = Regex(""""signature"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(html)
+          val bioLinkMatch = Regex(""""bioLink"\s*:\s*\{\s*"link"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(html)
+          val sig = sigMatch?.groupValues?.getOrNull(1)?.let { decodeJsonString(it) }
+          val bioLink = bioLinkMatch?.groupValues?.getOrNull(1)?.let { decodeJsonString(it) }
+          listOfNotNull(sig, bioLink).filter { it.isNotBlank() }.joinToString("\n").ifBlank { null }
+        }
+      }
+      .getOrNull()
+  }
+
+  private fun extractEmbeddedCommentsFromHtml(html: String): List<String> {
+    if (!html.contains("comment", ignoreCase = true)) return emptyList()
+    val commentTextRegex = Regex(""""aweme_id"\s*:\s*"\d+"[^}]{0,200}"text"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    return commentTextRegex
+      .findAll(html)
+      .mapNotNull { match ->
+        match.groupValues.getOrNull(1)?.let { decodeJsonString(it) }?.takeIf { it.isNotBlank() }
+      }
+      .distinct()
+      .toList()
+  }
+
+  private fun extractVideoId(url: String): String? {
+    val regex = Regex("""/(?:video|photo)/(\d+)""")
+    return regex.find(url)?.groupValues?.getOrNull(1)
   }
 
   private fun extractMetaContent(html: String, nameOrProp: String): String? {
@@ -194,7 +427,11 @@ class TikTokScannerService(
   private fun extractJsonDesc(html: String): String? {
     val descRegex = Regex(""""desc"\s*:\s*"((?:[^"\\]|\\.)*)"""")
     val match = descRegex.find(html)?.groupValues?.getOrNull(1) ?: return null
-    return runCatching { JSONObject("""{"v":"$match"}""").getString("v") }.getOrNull()
+    return decodeJsonString(match)
+  }
+
+  private fun decodeJsonString(raw: String): String? {
+    return runCatching { JSONObject("""{"v":"$raw"}""").getString("v") }.getOrNull()
   }
 
   private fun extractCreatorFromUrl(url: String): String? {
@@ -212,5 +449,16 @@ class TikTokScannerService(
     val title: String? = null,
     val description: String? = null,
     val thumbnailUrl: String? = null,
+    val embeddedCommentTexts: List<String> = emptyList(),
+  )
+
+  private data class ParsedComment(
+    val text: String,
+    val isPinnedOrAuthor: Boolean,
+  )
+
+  private data class CommentFetchResult(
+    val comments: List<ParsedComment>,
+    val status: CommentScanStatus,
   )
 }

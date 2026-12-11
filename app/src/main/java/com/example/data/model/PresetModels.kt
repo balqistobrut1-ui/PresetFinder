@@ -14,6 +14,13 @@ enum class PresetLinkType(val displayLabel: String) {
   }
 }
 
+enum class CommentScanStatus {
+  FOUND_LINKS,
+  SCANNED_NO_LINKS,
+  BLOCKED_BY_TIKTOK,
+  NOT_ATTEMPTED,
+}
+
 data class DetectedPresetLink(
   val url: String,
   val type: PresetLinkType,
@@ -29,6 +36,9 @@ data class TikTokScanResult(
   val thumbnailUrl: String?,
   val captionText: String,
   val detectedLinks: List<DetectedPresetLink>,
+  val scannedCommentsCount: Int = 0,
+  val commentScanStatus: CommentScanStatus = CommentScanStatus.NOT_ATTEMPTED,
+  val bioScanned: Boolean = false,
 )
 
 data class XmlMetadata(

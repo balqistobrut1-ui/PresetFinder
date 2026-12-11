@@ -166,6 +166,7 @@ fun PresetDropApp(viewModel: PresetViewModel) {
               onCommentFallbackChanged = viewModel::updateCommentFallbackInput,
               onClearInput = viewModel::clearTikTokInput,
               onScanClick = viewModel::scanTikTokLink,
+              onScanCommentOnly = viewModel::scanCommentTextOnly,
               onSendToDownloader = viewModel::sendLinkToDownloader,
               onOpenDownloaderFallback = viewModel::openDownloaderTabWithFallback,
               onNotify = viewModel::showMessage,
